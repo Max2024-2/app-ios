@@ -104,8 +104,20 @@ final class GestaltViewModel: ObservableObject {
         plist.map { AIRegionConfiguration.resolve(for: $0).requiresDeviceSpoofing } ?? false
     }
 
-    // Switches show what is already present in MobileGestalt, so only the
-    // entries that still differ from the file are real pending changes.
+    // Switches show what is already present in MobileGestalt; only the entries
+    // that still differ from the file are real pending changes.
+    var appliedTweaksFromPlist: Set<GestaltTweakID> {
+        guard selectedDevice == .iPhone, let plist else { return [] }
+        var applied: Set<GestaltTweakID> = []
+        for definition in GestaltTweakCatalog.definitions where definition.isAvailable() {
+            let matches = definition.values.allSatisfy { pair in
+                Self.valueMatches(plist.cacheExtra[pair.key], pair.value)
+            }
+            if matches { applied.insert(definition.id) }
+        }
+        return applied
+    }
+
     var pendingTweaks: Set<GestaltTweakID> {
         guard selectedDevice == .iPhone, let plist else { return selectedTweaks }
         return selectedTweaks.filter { id in
@@ -116,17 +128,29 @@ final class GestaltViewModel: ObservableObject {
         }
     }
 
+    // Toggled off: these are still in the file and have to be reverted.
+    var pendingRemovals: Set<GestaltTweakID> {
+        guard selectedDevice == .iPhone, plist != nil else { return [] }
+        return appliedTweaksFromPlist.subtracting(selectedTweaks)
+    }
+
     private var siriAIModeApplied: Bool {
         guard let plist else { return false }
         return Self.valueMatches(plist.cacheExtra["a3n5T9sFtlyQ74NEp9ESxg"], 2)
     }
 
+    private var siriAIModePendingRemoval: Bool {
+        stagesAIRegion == false && siriAIModeApplied
+    }
+
     var hasStagedTweaks: Bool {
         if selectedDevice == .appleWatch { return stagedChangeCount > 0 }
         return !pendingTweaks.isEmpty
+            || !pendingRemovals.isEmpty
             || dynamicIslandSubtype != nil
             || (changesModelName && !modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             || (stagesAIRegion && !siriAIModeApplied)
+            || siriAIModePendingRemoval
             || regionPresetID != nil
     }
 
@@ -136,9 +160,11 @@ final class GestaltViewModel: ObservableObject {
                 + (watchSalesRegion.isEmpty ? 0 : 1) + (watchResolution >= 0 ? 1 : 0)
         }
         return pendingTweaks.count
+            + pendingRemovals.count
             + (dynamicIslandSubtype == nil || selectedTweaks.contains(.supportsDynamicIsland) ? 0 : 1)
             + (changesModelName ? 1 : 0)
             + (stagesAIRegion && !siriAIModeApplied ? 1 : 0)
+            + (siriAIModePendingRemoval ? 1 : 0)
             + (regionPresetID == nil ? 0 : 1)
     }
 
@@ -169,19 +195,9 @@ final class GestaltViewModel: ObservableObject {
     // looked disabled again after applying. Rebuild the selection from the
     // values that are actually present in MobileGestalt.
     func syncStagedStateFromPlist() {
-        guard selectedDevice == .iPhone, let plist else { return }
-        var applied: Set<GestaltTweakID> = []
-        for definition in GestaltTweakCatalog.definitions where definition.isAvailable() {
-            let matches = definition.values.allSatisfy { pair in
-                Self.valueMatches(plist.cacheExtra[pair.key], pair.value)
-            }
-            if matches { applied.insert(definition.id) }
-        }
-        if !applied.contains(.supportsDynamicIsland) {
-            applied.remove(.supportsDynamicIsland)
-        }
-        selectedTweaks = applied
-        stagesAIRegion = Self.valueMatches(plist.cacheExtra["a3n5T9sFtlyQ74NEp9ESxg"], 2)
+        guard selectedDevice == .iPhone, plist != nil else { return }
+        selectedTweaks = appliedTweaksFromPlist
+        stagesAIRegion = siriAIModeApplied
     }
 
     private static func valueMatches(_ stored: Any?, _ expected: Any) -> Bool {
@@ -238,18 +254,62 @@ final class GestaltViewModel: ObservableObject {
             if WatchTweakCatalog.resolutions.indices.contains(watchResolution) { actions.append(String(localized: "Resolution")) }
         } else {
             actions = GestaltTweakCatalog.definitions.filter { pendingTweaks.contains($0.id) }.map(\.title)
+            actions += GestaltTweakCatalog.definitions.filter { pendingRemovals.contains($0.id) }
+                .map { String(format: String(localized: "Disable %@"), $0.title) }
             if dynamicIslandSubtype != nil { actions.append(String(localized: "Dynamic Island")) }
             if changesModelName { actions.append(String(localized: "Model Name")) }
             if let regionPresetID { actions.append(String(localized: "Region") + ": " + regionPresetID) }
             if stagesAIRegion && !siriAIModeApplied { actions.append(String(localized: "Enable Siri AI")) }
+            if siriAIModePendingRemoval { actions.append(String(localized: "Disable Siri AI")) }
         }
         return actions
     }
 
     func applySelectedTweaks() {
         if selectedDevice == .appleWatch { applyWatchTweaks(); return }
-        guard !isBusy, var pending = plist else { return }
+        guard !isBusy, let current = plist else { return }
         do {
+            var pending = current
+            let applied = appliedTweaksFromPlist
+            let removals = applied.subtracting(selectedTweaks)
+            let disablingSiriAI = siriAIModePendingRemoval
+            var snapshots: [[String: Any]]?
+
+            // Revert first: the keys these tweaks wrote go back to the values
+            // stored in the automatic pre-write backups.
+            if !removals.isEmpty || disablingSiriAI {
+                snapshots = try originalSnapshots()
+            }
+            if !removals.isEmpty {
+                var outcome = GestaltRevertOutcome()
+                for id in removals {
+                    guard let definition = GestaltTweakCatalog.definition(for: id) else { continue }
+                    outcome.merge(resolveOriginalValues(
+                        cacheKeys: Array(definition.values.keys),
+                        topLevelKeys: id == .iPadOS ? ["CacheData"] : [],
+                        current: current,
+                        snapshots: snapshots ?? []
+                    ))
+                }
+                if !outcome.unresolved.isEmpty {
+                    throw GestaltEditError.missingOriginalValues(outcome.unresolved.sorted())
+                }
+                outcome.apply(to: &pending)
+            }
+            if disablingSiriAI {
+                let keys = ["A62OafQ85EJAiiqKn4agtg", "a3n5T9sFtlyQ74NEp9ESxg"]
+                    + SiriAIIdentityRestore.keys
+                    + ["h63QSdBCiT/z0WU6rdQv6Q", "yK+xavymRGZ3xWc1tb8XDg",
+                       "zHeENZu+wbg7PUprwNwBWg", "97JDvERpVwO+GHtthIh7hA"]
+                let outcome = resolveOriginalValues(
+                    cacheKeys: keys, topLevelKeys: [], current: current, snapshots: snapshots ?? []
+                )
+                if !outcome.unresolved.isEmpty {
+                    throw GestaltEditError.missingOriginalValues(outcome.unresolved.sorted())
+                }
+                outcome.apply(to: &pending)
+            }
+
             for id in selectedTweaks {
                 guard let definition = GestaltTweakCatalog.definition(for: id) else { continue }
                 try pending.apply(definition: definition)
@@ -281,6 +341,79 @@ final class GestaltViewModel: ObservableObject {
         } catch {
             report(error)
         }
+    }
+
+    // Automatic backups are written before every modification, so the newest
+    // one that differs from the live value is the state from before the write
+    // that produced that value.
+    private func originalSnapshots() throws -> [[String: Any]] {
+        var result: [[String: Any]] = []
+        for backup in try GestaltBackupStore.list(deviceID: selectedDevice == .appleWatch ? watchDeviceID : nil) {
+            guard backup.purpose != .siriAIIdentityRestore else { continue }
+            guard let data = try? GestaltBackupStore.data(for: backup),
+                  let dictionary = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { continue }
+            result.append(dictionary)
+        }
+        return result
+    }
+
+    private func resolveOriginalValues(
+        cacheKeys: [String],
+        topLevelKeys: [String],
+        current: GestaltPlist,
+        snapshots: [[String: Any]]
+    ) -> GestaltRevertOutcome {
+        var outcome = GestaltRevertOutcome()
+        for key in cacheKeys {
+            guard let found = Self.originalValue(
+                live: current.cacheExtra[key],
+                snapshots: snapshots,
+                value: { ($0["CacheExtra"] as? [String: Any])?[key] }
+            ) else {
+                outcome.unresolved.insert(key)
+                continue
+            }
+            outcome.setCacheValue(found, forKey: key)
+        }
+        for key in topLevelKeys {
+            guard let found = Self.originalValue(
+                live: current.dict[key],
+                snapshots: snapshots,
+                value: { $0[key] }
+            ) else {
+                outcome.unresolved.insert(key)
+                continue
+            }
+            outcome.setTopLevelValue(found, forKey: key)
+        }
+        return outcome
+    }
+
+    private static func originalValue(
+        live: Any?,
+        snapshots: [[String: Any]],
+        value: ([String: Any]) -> Any?
+    ) -> GestaltRevertValue? {
+        for snapshot in snapshots {
+            let candidate = value(snapshot)
+            guard !sameValue(candidate, live) else { continue }
+            guard let candidate else { return .absent }
+            return .value(candidate)
+        }
+        return nil
+    }
+
+    private static func sameValue(_ lhs: Any?, _ rhs: Any?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): return true
+        case (nil, _), (_, nil): return false
+        default: return serialized(lhs) == serialized(rhs)
+        }
+    }
+
+    private static func serialized(_ value: Any?) -> Data? {
+        guard let value else { return nil }
+        return try? PropertyListSerialization.data(fromPropertyList: [value], format: .xml, options: 0)
     }
 
     func applyChanges() {
@@ -653,11 +786,63 @@ final class GestaltViewModel: ObservableObject {
     }
 }
 
+// Values to write back when a tweak is switched off.
+enum GestaltRevertValue {
+    case value(Any)
+    case absent
+}
+
+struct GestaltRevertOutcome {
+    private var cacheValues: [String: Any] = [:]
+    private var cacheRemovals: Set<String> = []
+    private var topLevelValues: [String: Any] = [:]
+    private var topLevelRemovals: Set<String> = []
+    var unresolved: Set<String> = []
+
+    mutating func merge(_ other: GestaltRevertOutcome) {
+        for (key, value) in other.cacheValues { cacheValues[key] = value; cacheRemovals.remove(key) }
+        for key in other.cacheRemovals { cacheRemovals.insert(key); cacheValues.removeValue(forKey: key) }
+        for (key, value) in other.topLevelValues { topLevelValues[key] = value; topLevelRemovals.remove(key) }
+        for key in other.topLevelRemovals { topLevelRemovals.insert(key); topLevelValues.removeValue(forKey: key) }
+        unresolved.formUnion(other.unresolved)
+    }
+
+    mutating func setCacheValue(_ value: GestaltRevertValue, forKey key: String) {
+        switch value {
+        case .value(let stored):
+            cacheValues[key] = stored
+            cacheRemovals.remove(key)
+        case .absent:
+            cacheValues.removeValue(forKey: key)
+            cacheRemovals.insert(key)
+        }
+    }
+
+    mutating func setTopLevelValue(_ value: GestaltRevertValue, forKey key: String) {
+        switch value {
+        case .value(let stored):
+            topLevelValues[key] = stored
+            topLevelRemovals.remove(key)
+        case .absent:
+            topLevelValues.removeValue(forKey: key)
+            topLevelRemovals.insert(key)
+        }
+    }
+
+    func apply(to plist: inout GestaltPlist) {
+        for (key, value) in cacheValues { plist.setCacheExtra(value, forKey: key) }
+        for key in cacheRemovals { plist.removeCacheExtraValue(forKey: key) }
+        for (key, value) in topLevelValues { plist.setValue(value, forKey: key) }
+        for key in topLevelRemovals { plist.dict.removeValue(forKey: key) }
+    }
+}
+
 private enum GestaltEditError: LocalizedError {
     case invalidPlist
     case invalidBackup
     case wrongDeviceBackup
     case missingOriginalIdentityBackup
+    case missingOriginalValues([String])
     case verificationFailed
     case emptyModelName
 
@@ -666,6 +851,10 @@ private enum GestaltEditError: LocalizedError {
         case .invalidPlist: String(localized: "The MobileGestalt plist is not a valid dictionary.")
         case .wrongDeviceBackup: String(localized: "This Siri AI identity backup belongs to a different device.")
         case .missingOriginalIdentityBackup: String(localized: "This device is already spoofed, but no original identity backup was found. Restore an original MobileGestalt backup before starting Siri AI setup again.")
+        case .missingOriginalValues(let keys): String(
+            format: String(localized: "No earlier backup still holds the original value of %@, so it cannot be switched off automatically. Restore a backup from the Backups tab instead of turning it off here."),
+            keys.joined(separator: ", ")
+        )
         case .invalidBackup: String(localized: "The backup is not a valid MobileGestalt plist.")
         case .verificationFailed: String(localized: "The MobileGestalt values after writing do not match the expected values.")
         case .emptyModelName: String(localized: "The device model name cannot be empty.")
