@@ -123,6 +123,11 @@ struct AIRegionProfile: Equatable {
         profile(forProductType: machineIdentifier)?.marketingName
     }
 
+    // The product type reported by the kernel. Device spoofing rewrites the
+    // MobileGestalt value but not this one, so the two only differ while the
+    // device identity is spoofed.
+    static var hardwareProductType: String { machineIdentifier }
+
     private static var machineIdentifier: String {
         var size = 0
         guard sysctlbyname("hw.machine", nil, &size, nil, 0) == 0,
@@ -160,7 +165,10 @@ struct AIRegionConfiguration: Equatable {
             return value.trimmingCharacters(in: .whitespacesAndNewlines).uppercased().split(separator: "/").first == "CH"
         }
         configuration.changesRegion = mainlandDevice
-        configuration.usesTwoStageSetup = osMajorVersion == 27 && configuration.requiresDeviceSpoofing
+        // The identity spoof is what stops Face ID and dictation, so every
+        // version that needs it also gets the identity-recovery snapshot and
+        // the separate "remove spoof" step, not only iOS 27 and later.
+        configuration.usesTwoStageSetup = configuration.requiresDeviceSpoofing
         return configuration
     }
 
