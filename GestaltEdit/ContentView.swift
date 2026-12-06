@@ -9,9 +9,9 @@ struct ContentView: View {
         Group {
             if !GestaltAccess.supportsDeviceAccess {
                 ContentUnavailableView(
-                    "iOS 26 Is Not Supported",
+                    "Unsupported System Version",
                     systemImage: "iphone.slash",
-                    description: Text("On-device MobileGestalt editing requires iOS / iPadOS 27 or later. iOS / iPadOS 26 is not supported.")
+                    description: Text("On-device MobileGestalt editing requires iOS / iPadOS 26 or later.")
                 )
             } else {
                 TabView {
@@ -169,6 +169,18 @@ private struct TweakWorkbench: View {
                                     .accessibilityLabel("High Risk")
                             }
                         }
+                    }
+                }
+                if viewModel.isDeviceSpoofed {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Face ID and dictation do not work while the device identity is spoofed for Siri AI. When the model download in Settings has finished, remove the spoof: Face ID works again after restarting and Siri AI stays enabled.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Button("Remove Device Spoof · Restore Face ID") {
+                            viewModel.removeDeviceSpoof()
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .disabled(viewModel.isBusy)
                     }
                 }
                 Picker("Device Region", selection: Binding<String?>(
