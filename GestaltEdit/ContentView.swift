@@ -439,6 +439,13 @@ private struct BackupLibrary: View {
             List {
                 Section {
                     Button {
+                        viewModel.restoreIPhoneAppChanges()
+                    } label: {
+                        Label("Restore iPhone · Undo Every App Change", systemImage: "arrow.uturn.backward.circle.fill")
+                    }
+                    .disabled(viewModel.isBusy)
+
+                    Button {
                         viewModel.createBackup()
                     } label: {
                         Label("Back Up Current MobileGestalt", systemImage: "plus.circle.fill")
@@ -451,19 +458,8 @@ private struct BackupLibrary: View {
                         Label("Import Backup", systemImage: "square.and.arrow.down")
                     }
                     .disabled(viewModel.isBusy)
-
-                    if viewModel.selectedDevice != .appleWatch {
-                        Button {
-                            viewModel.restoreAppChanges()
-                        } label: {
-                            Label("Restore · Undo Every App Change", systemImage: "arrow.uturn.backward.circle.fill")
-                        }
-                        .disabled(viewModel.plist == nil || viewModel.isBusy || !viewModel.canRestoreAppChanges)
-                    }
                 } footer: {
-                    if viewModel.selectedDevice != .appleWatch {
-                        Text("Restore puts every field this app wrote back to the value from the oldest automatic backup: device identity, Siri AI flags, tweaks, region and manual field edits. It does not erase the iPhone, its data or its settings; it only undoes what this app changed. Restart the iPhone if Face ID or dictation do not answer yet.")
-                    }
+                    Text("Restore iPhone puts every field this app wrote back to the value from the oldest automatic backup: device identity, Siri AI flags, tweaks, region and manual field edits. It works on the iPhone even while the Apple Watch is selected, it never writes to the watch, and it does not erase the iPhone, its data or its settings. Restart the iPhone if Face ID or dictation do not answer yet.")
                 }
 
                 if !identityBackups.isEmpty {
@@ -1020,6 +1016,20 @@ private struct AddCacheExtraFieldEditor: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+@MainActor
+extension GestaltViewModel {
+    // The full restore always targets the iPhone. While the Apple Watch is the
+    // selected device, switch back first so nothing is ever written to the watch.
+    func restoreIPhoneAppChanges() {
+        guard !isBusy else { return }
+        if selectedDevice == .appleWatch {
+            selectDevice(.iPhone)
+        }
+        guard selectedDevice == .iPhone, plist != nil else { return }
+        restoreAppChanges()
     }
 }
 
