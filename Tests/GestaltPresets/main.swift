@@ -115,7 +115,10 @@ for code in ["LL", "J", "TA", "ZA", "B", "C", "FD", "D", "F", "IP", "unknown"] {
     configuration.apply(to: &device)
     precondition(originalRegion.isEqual(AIRegionConfiguration.regionValues(in: device)))
     precondition(device.cacheExtra["a3n5T9sFtlyQ74NEp9ESxg"] as? Int == 2)
-    precondition(device.cacheExtra["h9jDsbgj7xIVeIQ8S3/X3Q"] as? String == "iPhone16,1")
+    // The device identity is never written, so Face ID keeps working; only the
+    // generative-model capability flag is set.
+    precondition(device.cacheExtra["h9jDsbgj7xIVeIQ8S3/X3Q"] == nil)
+    precondition(device.cacheExtra["A62OafQ85EJAiiqKn4agtg"] as? Int == 1)
 }
 do {
     var device = GestaltPlist(dict: ["CacheExtra": [
@@ -138,6 +141,7 @@ var missingRegion = GestaltPlist(dict: ["CacheExtra": [:]])
 let missingConfig = AIRegionConfiguration.resolve(for: missingRegion, osMajorVersion: 27)
 missingConfig.apply(to: &missingRegion)
 precondition(AIRegionConfiguration.regionValues(in: missingRegion).count == 0)
+precondition(AIRegionConfiguration.regionValues(in: missingRegion).count == 0)
 print("Passed: Siri AI preserves supported/unknown regions and model values; only known restricted regions trigger adjustment.")
 
 // Both absent and explicit original identity fields must survive a full
@@ -155,11 +159,18 @@ for identity: [String: Any] in [[:], [
     extra.merge(identity) { _, new in new }
     let original = GestaltPlist(dict: ["CacheExtra": extra, "CacheData": Data([4, 5, 6])])
     let configuration = AIRegionConfiguration.resolve(for: original, osMajorVersion: 27)
-    precondition(configuration.requiresDeviceSpoofing)
+    precondition(!configuration.requiresDeviceSpoofing)
     var setup = original
     configuration.apply(to: &setup)
     precondition(setup.cacheExtra["A62OafQ85EJAiiqKn4agtg"] as? Int == 1)
     precondition(setup.cacheExtra["a3n5T9sFtlyQ74NEp9ESxg"] as? Int == 2)
+    precondition(setup.cacheExtra["h9jDsbgj7xIVeIQ8S3/X3Q"] == nil)
+    // Setups written by older builds did spoof the identity; that state must
+    // still be recoverable without touching SiriMode.
+    setup.setCacheExtra(1, forKey: "A62OafQ85EJAiiqKn4agtg")
+    setup.setCacheExtra("iPhone16,1", forKey: "h9jDsbgj7xIVeIQ8S3/X3Q")
+    setup.setCacheExtra("D83AP", forKey: "oYicEKzVTz4/CxxE05pEgQ")
+    setup.setCacheExtra("t8130", forKey: "5pYKlGnYYBzGvAlIU8RjEQ")
     let specialSnapshot = SiriAIIdentityRestore.restoring(setup, from: original)
     var afterDownload = setup
     afterDownload.setCacheExtra("keep-later-edit", forKey: "unrelated")
