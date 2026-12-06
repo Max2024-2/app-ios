@@ -271,30 +271,8 @@ final class GestaltViewModel: ObservableObject {
         do {
             let snapshots = try originalSnapshots()
             var pending = current
-            if let identity = try siriAIIdentitySnapshot(),
-               Self.belongsToThisDevice(identity) {
-                // Two-stage setup keeps the real identity in its own snapshot.
-                for key in SiriAIIdentityRestore.keys {
-                    if let value = identity.cacheExtra[key] {
-                        pending.setCacheExtra(value, forKey: key)
-                    } else {
-                        pending.removeCacheExtraValue(forKey: key)
-                    }
-                }
-            } else {
-                // Setups written before that snapshot existed can still use the
-                // automatic pre-write backups.
-                let outcome = resolveOriginalValues(
-                    cacheKeys: SiriAIIdentityRestore.keys,
-                    topLevelKeys: [],
-                    current: current,
-                    snapshots: snapshots
-                )
-                if !outcome.unresolved.isEmpty {
-                    throw GestaltEditError.missingOriginalValues(outcome.unresolved.sorted())
-                }
-                outcome.apply(to: &pending)
-            }
+            let identity = try resolveIdentityRevert(current: current, snapshots: snapshots)
+            identity.outcome.apply(to: &pending)
             let flag = resolveOriginalValues(
                 cacheKeys: ["A62OafQ85EJAiiqKn4agtg"],
                 topLevelKeys: [],
@@ -302,15 +280,69 @@ final class GestaltViewModel: ObservableObject {
                 snapshots: snapshots
             )
             if flag.unresolved.isEmpty { flag.apply(to: &pending) }
+            let note = identity.complete ? nil : String(
+                format: String(localized: "The product type is back to %@, but the board and CPU model could not be recovered from an earlier backup and were left unchanged. If Face ID still does not work after restarting, restore a full backup from Restore."),
+                AIRegionProfile.hardwareProductType
+            )
             save(pending, expectedAIRegion: nil,
                  expectedIdentity: SiriAIIdentityRestore.values(in: pending),
                  source: .restore,
-                 actions: [String(localized: "Remove Device Spoof")]) { [weak self] in
+                 actions: [String(localized: "Remove Device Spoof")],
+                 note: note) { [weak self] in
                 self?.clearStagedChanges()
             }
         } catch {
             report(error)
         }
+    }
+
+    // The snapshot written with two-stage setup is the only complete source of
+    // the pre-spoof identity. Setups from earlier builds, or a spoof written by
+    // another tool, leave the automatic backups already spoofed, so the kernel
+    // product type and the board/platform table have to fill in.
+    private func resolveIdentityRevert(
+        current: GestaltPlist,
+        snapshots: [[String: Any]]
+    ) throws -> (outcome: GestaltRevertOutcome, complete: Bool) {
+        if let identity = try siriAIIdentitySnapshot(), Self.belongsToThisDevice(identity) {
+            var outcome = GestaltRevertOutcome()
+            for key in SiriAIIdentityRestore.keys {
+                if let value = identity.cacheExtra[key] {
+                    outcome.setCacheValue(.value(value), forKey: key)
+                } else {
+                    outcome.setCacheValue(.absent, forKey: key)
+                }
+            }
+            return (outcome, true)
+        }
+
+        var outcome = resolveOriginalValues(
+            cacheKeys: SiriAIIdentityRestore.keys,
+            topLevelKeys: [],
+            current: current,
+            snapshots: snapshots
+        )
+        let productKey = "h9jDsbgj7xIVeIQ8S3/X3Q"
+        let productType = AIRegionProfile.hardwareProductType
+        if !productType.isEmpty, outcome.unresolved.contains(productKey) {
+            outcome.unresolved.remove(productKey)
+            outcome.setCacheValue(.value(productType), forKey: productKey)
+        }
+        if let hardware = SiriAIHardwareIdentity.table[productType] {
+            let boardKey = "oYicEKzVTz4/CxxE05pEgQ"
+            let platformKey = "5pYKlGnYYBzGvAlIU8RjEQ"
+            if outcome.unresolved.contains(boardKey) {
+                outcome.unresolved.remove(boardKey)
+                outcome.setCacheValue(.value(hardware.board), forKey: boardKey)
+            }
+            if outcome.unresolved.contains(platformKey) {
+                outcome.unresolved.remove(platformKey)
+                outcome.setCacheValue(.value(hardware.platform), forKey: platformKey)
+            }
+        }
+        // Whatever is left has no known value; it is simply left untouched.
+        let complete = outcome.unresolved.isEmpty
+        return (outcome, complete)
     }
 
     private func siriAIIdentitySnapshot() throws -> GestaltPlist? {
@@ -377,22 +409,28 @@ final class GestaltViewModel: ObservableObject {
                 outcome.apply(to: &pending)
             }
             if disablingSiriAI {
-                var keys = ["A62OafQ85EJAiiqKn4agtg", "a3n5T9sFtlyQ74NEp9ESxg",
-                            "h63QSdBCiT/z0WU6rdQv6Q", "yK+xavymRGZ3xWc1tb8XDg",
-                            "zHeENZu+wbg7PUprwNwBWg", "97JDvERpVwO+GHtthIh7hA"]
-                // Only put the identity back while the spoof is still written.
-                // After it was removed, older backups only hold the spoofed
-                // values, and writing those back would break Face ID again.
-                if Self.isIdentitySpoofed(current) {
-                    keys += SiriAIIdentityRestore.keys
-                }
                 let outcome = resolveOriginalValues(
-                    cacheKeys: keys, topLevelKeys: [], current: current, snapshots: snapshots ?? []
+                    cacheKeys: ["a3n5T9sFtlyQ74NEp9ESxg",
+                                "h63QSdBCiT/z0WU6rdQv6Q", "yK+xavymRGZ3xWc1tb8XDg",
+                                "zHeENZu+wbg7PUprwNwBWg", "97JDvERpVwO+GHtthIh7hA"],
+                    topLevelKeys: [], current: current, snapshots: snapshots ?? []
                 )
                 if !outcome.unresolved.isEmpty {
                     throw GestaltEditError.missingOriginalValues(outcome.unresolved.sorted())
                 }
                 outcome.apply(to: &pending)
+                let flag = resolveOriginalValues(
+                    cacheKeys: ["A62OafQ85EJAiiqKn4agtg"],
+                    topLevelKeys: [], current: current, snapshots: snapshots ?? []
+                )
+                if flag.unresolved.isEmpty { flag.apply(to: &pending) }
+                // The identity is separate: its product type comes from the
+                // kernel, so a missing pre-spoof backup must not block this.
+                // It is only reverted while the spoof is still in place.
+                if Self.isIdentitySpoofed(current) {
+                    let identity = try resolveIdentityRevert(current: current, snapshots: snapshots ?? [])
+                    identity.outcome.apply(to: &pending)
+                }
             }
 
             for id in selectedTweaks {
@@ -659,6 +697,7 @@ final class GestaltViewModel: ObservableObject {
         expectedIdentity: NSDictionary? = nil,
         source: GestaltBackupRecord.Source = .modification,
         actions: [String] = [],
+        note: String? = nil,
         completion: (() -> Void)? = nil
     ) {
         if selectedDevice == .appleWatch {
@@ -724,6 +763,7 @@ final class GestaltViewModel: ObservableObject {
             completion?()
             syncStagedStateFromPlist()
             refreshBackups()
+            if let note { notice = GestaltNotice(kind: .saved, message: note) }
             isBusy = false
             isRespringing = true
         } catch {
