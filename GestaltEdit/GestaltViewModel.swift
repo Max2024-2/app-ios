@@ -143,6 +143,25 @@ final class GestaltViewModel: ObservableObject {
         stagesAIRegion == false && siriAIModeApplied
     }
 
+    // The temporary identity spoof is what stops Face ID and dictation. It can
+    // be removed on its own, keeping Siri AI and the AI settings enabled.
+    var isDeviceSpoofed: Bool {
+        guard selectedDevice == .iPhone, let plist else { return false }
+        return Self.isIdentitySpoofed(plist)
+    }
+
+    private static func belongsToThisDevice(_ plist: GestaltPlist) -> Bool {
+        plist.cacheExtra["h9jDsbgj7xIVeIQ8S3/X3Q"] as? String == AIRegionProfile.hardwareProductType
+    }
+
+    private static func isIdentitySpoofed(_ plist: GestaltPlist) -> Bool {
+        guard plist.cacheExtra["A62OafQ85EJAiiqKn4agtg"] as? Int == 1,
+              let productType = plist.cacheExtra["h9jDsbgj7xIVeIQ8S3/X3Q"] as? String else { return false }
+        // The spoof rewrites the MobileGestalt product type but not the one the
+        // kernel reports, so they only differ while the identity is spoofed.
+        return productType != AIRegionProfile.hardwareProductType
+    }
+
     var hasStagedTweaks: Bool {
         if selectedDevice == .appleWatch { return stagedChangeCount > 0 }
         return !pendingTweaks.isEmpty
@@ -245,6 +264,67 @@ final class GestaltViewModel: ObservableObject {
         }
     }
 
+    // Undo only the device-identity spoof, the part that stops Face ID and
+    // dictation, and keep SiriMode and every other AI setting enabled.
+    func removeDeviceSpoof() {
+        guard !isBusy, let current = plist, Self.isIdentitySpoofed(current) else { return }
+        do {
+            let snapshots = try originalSnapshots()
+            var pending = current
+            if let identity = try siriAIIdentitySnapshot(),
+               Self.belongsToThisDevice(identity) {
+                // Two-stage setup keeps the real identity in its own snapshot.
+                for key in SiriAIIdentityRestore.keys {
+                    if let value = identity.cacheExtra[key] {
+                        pending.setCacheExtra(value, forKey: key)
+                    } else {
+                        pending.removeCacheExtraValue(forKey: key)
+                    }
+                }
+            } else {
+                // Setups written before that snapshot existed can still use the
+                // automatic pre-write backups.
+                let outcome = resolveOriginalValues(
+                    cacheKeys: SiriAIIdentityRestore.keys,
+                    topLevelKeys: [],
+                    current: current,
+                    snapshots: snapshots
+                )
+                if !outcome.unresolved.isEmpty {
+                    throw GestaltEditError.missingOriginalValues(outcome.unresolved.sorted())
+                }
+                outcome.apply(to: &pending)
+            }
+            let flag = resolveOriginalValues(
+                cacheKeys: ["A62OafQ85EJAiiqKn4agtg"],
+                topLevelKeys: [],
+                current: current,
+                snapshots: snapshots
+            )
+            if flag.unresolved.isEmpty { flag.apply(to: &pending) }
+            save(pending, expectedAIRegion: nil,
+                 expectedIdentity: SiriAIIdentityRestore.values(in: pending),
+                 source: .restore,
+                 actions: [String(localized: "Remove Device Spoof")]) { [weak self] in
+                self?.clearStagedChanges()
+            }
+        } catch {
+            report(error)
+        }
+    }
+
+    private func siriAIIdentitySnapshot() throws -> GestaltPlist? {
+        for backup in try GestaltBackupStore.list() where backup.purpose == .siriAIIdentityRestore {
+            guard let data = try? GestaltBackupStore.data(for: backup),
+                  let dictionary = try? PropertyListSerialization.propertyList(
+                    from: data, options: [], format: nil
+                  ) as? [String: Any],
+                  dictionary["CacheExtra"] is [String: Any] else { continue }
+            return GestaltPlist(dict: dictionary)
+        }
+        return nil
+    }
+
     private var selectedBackupActions: [String] {
         var actions: [String]
         if selectedDevice == .appleWatch {
@@ -297,10 +377,15 @@ final class GestaltViewModel: ObservableObject {
                 outcome.apply(to: &pending)
             }
             if disablingSiriAI {
-                let keys = ["A62OafQ85EJAiiqKn4agtg", "a3n5T9sFtlyQ74NEp9ESxg"]
-                    + SiriAIIdentityRestore.keys
-                    + ["h63QSdBCiT/z0WU6rdQv6Q", "yK+xavymRGZ3xWc1tb8XDg",
-                       "zHeENZu+wbg7PUprwNwBWg", "97JDvERpVwO+GHtthIh7hA"]
+                var keys = ["A62OafQ85EJAiiqKn4agtg", "a3n5T9sFtlyQ74NEp9ESxg",
+                            "h63QSdBCiT/z0WU6rdQv6Q", "yK+xavymRGZ3xWc1tb8XDg",
+                            "zHeENZu+wbg7PUprwNwBWg", "97JDvERpVwO+GHtthIh7hA"]
+                // Only put the identity back while the spoof is still written.
+                // After it was removed, older backups only hold the spoofed
+                // values, and writing those back would break Face ID again.
+                if Self.isIdentitySpoofed(current) {
+                    keys += SiriAIIdentityRestore.keys
+                }
                 let outcome = resolveOriginalValues(
                     cacheKeys: keys, topLevelKeys: [], current: current, snapshots: snapshots ?? []
                 )
@@ -503,10 +588,18 @@ final class GestaltViewModel: ObservableObject {
                     throw GestaltEditError.invalidBackup
                 }
                 let current = GestaltPlist(dict: currentDictionary)
-                guard SiriAIIdentityRestore.sameDevice(current, snapshot) else {
+                guard Self.belongsToThisDevice(snapshot) else {
                     throw GestaltEditError.wrongDeviceBackup
                 }
-                let restored = SiriAIIdentityRestore.restoring(current, from: snapshot)
+                var restored = SiriAIIdentityRestore.restoring(current, from: snapshot)
+                let snapshots = (try? originalSnapshots()) ?? []
+                let flag = resolveOriginalValues(
+                    cacheKeys: ["A62OafQ85EJAiiqKn4agtg"],
+                    topLevelKeys: [],
+                    current: current,
+                    snapshots: snapshots
+                )
+                if flag.unresolved.isEmpty { flag.apply(to: &restored) }
                 save(restored, expectedAIRegion: nil,
                      expectedIdentity: SiriAIIdentityRestore.values(in: snapshot),
                      source: .restore, actions: [String(localized: "Remove Device Spoof")]) { [weak self] in
