@@ -299,6 +299,96 @@ final class GestaltViewModel: ObservableObject {
         restoreIdentityKeepingSiriAI()
     }
 
+    // One button that takes the iPhone back to how it was before this app wrote
+    // anything. Every field named by a backup record goes back to its value in
+    // the oldest automatic backup and the identity comes from the hardware. It
+    // undoes only what this app changed: the iPhone, its data and its settings
+    // are not touched.
+    var canRestoreAppChanges: Bool {
+        guard selectedDevice == .iPhone, plist != nil else { return false }
+        return !((try? appChangeSnapshots()) ?? []).isEmpty
+    }
+
+    private func appChangeSnapshots() throws -> [(backup: GestaltBackup, dict: [String: Any])] {
+        var result: [(backup: GestaltBackup, dict: [String: Any])] = []
+        for backup in try GestaltBackupStore.list() where backup.purpose != .siriAIIdentityRestore {
+            guard let data = try? GestaltBackupStore.data(for: backup),
+                  let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { continue }
+            result.append((backup, dict))
+        }
+        return result
+    }
+
+    func restoreAppChanges() {
+        guard !isBusy, let current = plist else { return }
+        do {
+            let snapshots = try appChangeSnapshots()
+            let keys = Self.changedKeys(in: snapshots.map { $0.backup })
+            let spoofed = Self.isIdentitySpoofed(current)
+            guard !keys.cacheKeys.isEmpty || !keys.topLevelKeys.isEmpty || spoofed else {
+                notice = GestaltNotice(kind: .saved, message: String(localized: "Nothing to restore: this app has not left a change in MobileGestalt."))
+                return
+            }
+            var pending = current
+            var outcome = GestaltRevertOutcome()
+            // The oldest automatic backup is the state before the first write.
+            let oldest = snapshots.last?.dict
+            let oldestCache = oldest?["CacheExtra"] as? [String: Any] ?? [:]
+            for key in keys.cacheKeys {
+                if let value = oldestCache[key] {
+                    outcome.setCacheValue(.value(value), forKey: key)
+                } else {
+                    outcome.setCacheValue(.absent, forKey: key)
+                }
+            }
+            for key in keys.topLevelKeys {
+                if let value = oldest?[key] {
+                    outcome.setTopLevelValue(.value(value), forKey: key)
+                } else {
+                    outcome.setTopLevelValue(.absent, forKey: key)
+                }
+            }
+            outcome.apply(to: &pending)
+            // The oldest backup may already contain a spoof, so the identity is
+            // rebuilt from the kernel and the board/platform table instead.
+            var unresolved: Set<String> = []
+            if spoofed {
+                let identity = try resolveIdentityRevert(current: pending, snapshots: snapshots.map { $0.dict })
+                identity.outcome.apply(to: &pending)
+                unresolved = identity.outcome.unresolved
+            }
+            let note = unresolved.isEmpty
+                ? String(localized: "Restore complete: the device identity, the Siri AI flags and every change made by this app were removed. The iPhone is back to how it was before. Restart it if Face ID or dictation do not answer yet.")
+                : String(format: String(localized: "Every recorded change was removed, but these fields had no earlier value to go back to and were left as they are: %@."), unresolved.sorted().joined(separator: ", "))
+            save(pending, expectedAIRegion: nil,
+                 expectedIdentity: SiriAIIdentityRestore.values(in: pending),
+                 source: .restore,
+                 actions: [String(localized: "Restore")],
+                 note: note) { [weak self] in
+                self?.clearStagedChanges()
+            }
+        } catch {
+            report(error)
+        }
+    }
+
+    // Every field named by a backup record was written by this app at least once.
+    private static func changedKeys(in backups: [GestaltBackup]) -> (cacheKeys: Set<String>, topLevelKeys: Set<String>) {
+        var cacheKeys: Set<String> = []
+        var topLevelKeys: Set<String> = []
+        for backup in backups {
+            guard let record = backup.record else { continue }
+            for change in record.changes {
+                if change.path.count == 2, change.path[0] == "CacheExtra" {
+                    cacheKeys.insert(change.path[1])
+                } else if change.path.count == 1 {
+                    topLevelKeys.insert(change.path[0])
+                }
+            }
+        }
+        return (cacheKeys, topLevelKeys)
+    }
+
     private func restoreIdentityKeepingSiriAI() {
         guard let current = plist else { return }
         do {
