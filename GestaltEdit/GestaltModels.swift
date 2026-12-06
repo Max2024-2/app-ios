@@ -192,6 +192,9 @@ struct AIRegionConfiguration: Equatable {
         }
         if enablesSiriMode {
             plist.setCacheExtra(2, forKey: "a3n5T9sFtlyQ74NEp9ESxg")
+            // Generative-model capability flag. It is an AI capability, not
+            // part of the device identity, so Face ID is unaffected.
+            plist.setCacheExtra(1, forKey: "A62OafQ85EJAiiqKn4agtg")
         }
         if changesRegion {
             plist.setCacheExtra("LL", forKey: "h63QSdBCiT/z0WU6rdQv6Q")
@@ -216,24 +219,18 @@ struct AIRegionConfiguration: Equatable {
             )
         }
 
-        // Unsupported devices need a temporary eligible identity while models
-        // download. A separate identity-only restore removes it afterwards.
+        // Face ID keeps working by default: the device identity is never
+        // spoofed. Only the Siri AI flag (and the region on mainland devices)
+        // is written, so starting the model download is best effort.
         let productType = AIRegionProfile.detectedProductType(in: plist)
-        if productType.hasPrefix("iPad") {
-            return AIRegionConfiguration(
-                profile: AIRegionProfile(marketingName: "iPad mini (A17 Pro)", regulatoryModel: "A2993"),
-                spoofedProductType: "iPad16,1",
-                spoofedHardwareModel: "J410AP",
-                spoofedCPUModel: "t8130",
-                enablesSiriMode: true
-            )
-        }
-
+        let profile = productType.hasPrefix("iPad")
+            ? AIRegionProfile(marketingName: "iPad mini (A17 Pro)", regulatoryModel: "A2993")
+            : AIRegionProfile(marketingName: "iPhone 15 Pro", regulatoryModel: "A2848")
         return AIRegionConfiguration(
-            profile: AIRegionProfile(marketingName: "iPhone 15 Pro", regulatoryModel: "A2848"),
-            spoofedProductType: "iPhone16,1",
-            spoofedHardwareModel: "D83AP",
-            spoofedCPUModel: "t8130",
+            profile: profile,
+            spoofedProductType: nil,
+            spoofedHardwareModel: nil,
+            spoofedCPUModel: nil,
             enablesSiriMode: true
         )
     }
