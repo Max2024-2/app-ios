@@ -451,6 +451,19 @@ private struct BackupLibrary: View {
                         Label("Import Backup", systemImage: "square.and.arrow.down")
                     }
                     .disabled(viewModel.isBusy)
+
+                    if viewModel.selectedDevice != .appleWatch {
+                        Button {
+                            viewModel.restoreAppChanges()
+                        } label: {
+                            Label("Restore · Undo Every App Change", systemImage: "arrow.uturn.backward.circle.fill")
+                        }
+                        .disabled(viewModel.plist == nil || viewModel.isBusy || !viewModel.canRestoreAppChanges)
+                    }
+                } footer: {
+                    if viewModel.selectedDevice != .appleWatch {
+                        Text("Restore puts every field this app wrote back to the value from the oldest automatic backup: device identity, Siri AI flags, tweaks, region and manual field edits. It does not erase the iPhone, its data or its settings; it only undoes what this app changed. Restart the iPhone if Face ID or dictation do not answer yet.")
+                    }
                 }
 
                 if !identityBackups.isEmpty {
