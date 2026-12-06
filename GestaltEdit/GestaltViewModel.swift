@@ -100,8 +100,9 @@ final class GestaltViewModel: ObservableObject {
         plist.flatMap(AIRegionProfile.init(plist:))
     }
 
+    // Devices outside the official Siri AI table only get the manual flags.
     var requiresForcedAIEnable: Bool {
-        plist.map { AIRegionConfiguration.resolve(for: $0).requiresDeviceSpoofing } ?? false
+        plist.map { AIRegionProfile(plist: $0) == nil } ?? false
     }
 
     // Switches show what is already present in MobileGestalt; only the entries
@@ -154,6 +155,15 @@ final class GestaltViewModel: ObservableObject {
         plist.cacheExtra["h9jDsbgj7xIVeIQ8S3/X3Q"] as? String == AIRegionProfile.hardwareProductType
     }
 
+    // The spoof this app wrote before it stopped touching the identity. Only
+    // that exact signature is repaired automatically.
+    private static func isLegacySiriAISpoof(_ plist: GestaltPlist) -> Bool {
+        guard isIdentitySpoofed(plist) else { return false }
+        let productType = plist.cacheExtra["h9jDsbgj7xIVeIQ8S3/X3Q"] as? String
+        guard productType == "iPhone16,1" || productType == "iPad16,1" else { return false }
+        return valueMatches(plist.cacheExtra["a3n5T9sFtlyQ74NEp9ESxg"], 2)
+    }
+
     private static func isIdentitySpoofed(_ plist: GestaltPlist) -> Bool {
         guard plist.cacheExtra["A62OafQ85EJAiiqKn4agtg"] as? Int == 1,
               let productType = plist.cacheExtra["h9jDsbgj7xIVeIQ8S3/X3Q"] as? String else { return false }
@@ -204,6 +214,11 @@ final class GestaltViewModel: ObservableObject {
             isDirty = false
             syncStagedStateFromPlist()
             refreshBackups()
+            // Face ID has to work without asking: a spoof left by an older
+            // build is undone as soon as the file is read.
+            if let loaded = plist, Self.isLegacySiriAISpoof(loaded) {
+                restoreIdentityKeepingSiriAI()
+            }
         } catch {
             plist = nil
             report(error)
@@ -254,12 +269,9 @@ final class GestaltViewModel: ObservableObject {
             regionPresetID = nil
         }
         if enabled, requiresForcedAIEnable {
-            let twoStage = plist.map { AIRegionConfiguration.resolve(for: $0).usesTwoStageSetup } ?? false
             notice = GestaltNotice(
                 kind: .riskWarning,
-                message: twoStage
-                    ? String(localized: "First, this will temporarily spoof an eligible device. Face ID and dictation may stop working while spoofed. Complete the Siri AI model download in Settings, then open Restore and use “After Model Download · Remove Device Spoof”. After removing the spoof and restarting, Face ID and dictation will work again while Siri AI settings stay enabled. A separate full backup is also saved before setup. System instability is possible.")
-                    : String(localized: "This device does not officially support Siri AI. Force enabling spoofs the product, hardware, and CPU model. It may temporarily break Face ID, cause system instability or boot loops, and could require restoring the device. A backup will be created before writing.")
+                message: String(localized: "This device does not officially support Siri AI. Only the Siri AI flag and the device region are written: the device identity is left untouched, so Face ID keeps working. On unsupported hardware the model download may not start. A backup is created before writing.")
             )
         }
     }
@@ -268,6 +280,11 @@ final class GestaltViewModel: ObservableObject {
     // dictation, and keep SiriMode and every other AI setting enabled.
     func removeDeviceSpoof() {
         guard !isBusy, let current = plist, Self.isIdentitySpoofed(current) else { return }
+        restoreIdentityKeepingSiriAI()
+    }
+
+    private func restoreIdentityKeepingSiriAI() {
+        guard let current = plist else { return }
         do {
             let snapshots = try originalSnapshots()
             var pending = current
@@ -280,17 +297,17 @@ final class GestaltViewModel: ObservableObject {
                 snapshots: snapshots
             )
             if flag.unresolved.isEmpty { flag.apply(to: &pending) }
-            let note = identity.complete ? nil : String(
-                format: String(localized: "The product type is back to %@, but the board and CPU model could not be recovered from an earlier backup and were left unchanged. If Face ID still does not work after restarting, restore a full backup from Restore."),
-                AIRegionProfile.hardwareProductType
-            )
+            let note = identity.complete
+                ? String(localized: "Face ID is back: the temporary Siri AI device spoof was removed and the Siri AI settings were kept. Restart the iPhone if Face ID does not answer yet.")
+                : String(
+                    format: String(localized: "The product type is back to %@, but the board and CPU model could not be recovered and were left unchanged. If Face ID still does not work after restarting, restore a full backup from Restore."),
+                    AIRegionProfile.hardwareProductType
+                )
             save(pending, expectedAIRegion: nil,
                  expectedIdentity: SiriAIIdentityRestore.values(in: pending),
                  source: .restore,
                  actions: [String(localized: "Remove Device Spoof")],
-                 note: note) { [weak self] in
-                self?.clearStagedChanges()
-            }
+                 note: note)
         } catch {
             report(error)
         }
