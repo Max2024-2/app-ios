@@ -22,6 +22,8 @@ jobs:
           mkdir -p src
           tar -xzf src.tar.gz -C src --strip-components=1
           rm -f src.tar.gz
+          # Workflow files cannot be pushed with GITHUB_TOKEN; they are added separately.
+          rm -rf src/.github
           cp -R src/. .
           rm -rf src
 
