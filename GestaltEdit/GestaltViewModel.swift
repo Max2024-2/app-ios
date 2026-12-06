@@ -298,12 +298,11 @@ final class GestaltViewModel: ObservableObject {
         guard !isBusy, let current = plist, Self.isIdentitySpoofed(current) else { return }
         restoreIdentityKeepingSiriAI()
     }
-
     // One button that takes the iPhone back to how it was before this app wrote
     // anything. Every field named by a backup record goes back to its value in
-    // the oldest automatic backup and the identity comes from the hardware. It
-    // undoes only what this app changed: the iPhone, its data and its settings
-    // are not touched.
+    // the oldest automatic backup, and the identity is always written from the
+    // hardware, because that is the part Face ID needs and no recorded change is
+    // required for it. Only what this app changed is touched.
     var canRestoreAppChanges: Bool {
         guard selectedDevice == .iPhone, plist != nil else { return false }
         return !((try? appChangeSnapshots()) ?? []).isEmpty
@@ -320,15 +319,10 @@ final class GestaltViewModel: ObservableObject {
     }
 
     func restoreAppChanges() {
-        guard !isBusy, let current = plist else { return }
+        guard !isBusy, selectedDevice == .iPhone, let current = plist else { return }
         do {
             let snapshots = try appChangeSnapshots()
             let keys = Self.changedKeys(in: snapshots.map { $0.backup })
-            let spoofed = Self.isIdentitySpoofed(current)
-            guard !keys.cacheKeys.isEmpty || !keys.topLevelKeys.isEmpty || spoofed else {
-                notice = GestaltNotice(kind: .saved, message: String(localized: "Nothing to restore: this app has not left a change in MobileGestalt."))
-                return
-            }
             var pending = current
             var outcome = GestaltRevertOutcome()
             // The oldest automatic backup is the state before the first write.
@@ -349,17 +343,27 @@ final class GestaltViewModel: ObservableObject {
                 }
             }
             outcome.apply(to: &pending)
-            // The oldest backup may already contain a spoof, so the identity is
-            // rebuilt from the kernel and the board/platform table instead.
-            var unresolved: Set<String> = []
-            if spoofed {
-                let identity = try resolveIdentityRevert(current: pending, snapshots: snapshots.map { $0.dict })
-                identity.outcome.apply(to: &pending)
-                unresolved = identity.outcome.unresolved
+            // The identity is always written from the kernel and the board and
+            // platform table, with or without a recorded change: this is the
+            // part Face ID depends on, and old builds left no backup of it.
+            let hardware = AIRegionProfile.hardwareProductType
+            var identity = GestaltRevertOutcome()
+            var written: [String] = []
+            if !hardware.isEmpty {
+                identity.setCacheValue(.value(hardware), forKey: "h9jDsbgj7xIVeIQ8S3/X3Q")
+                written.append(hardware)
+                if let known = SiriAIHardwareIdentity.table[hardware] {
+                    identity.setCacheValue(.value(known.board), forKey: "oYicEKzVTz4/CxxE05pEgQ")
+                    identity.setCacheValue(.value(known.platform), forKey: "5pYKlGnYYBzGvAlIU8RjEQ")
+                    written.append(known.board)
+                    written.append(known.platform)
+                }
             }
-            let note = unresolved.isEmpty
-                ? String(localized: "Restore complete: the device identity, the Siri AI flags and every change made by this app were removed. The iPhone is back to how it was before. Restart it if Face ID or dictation do not answer yet.")
-                : String(format: String(localized: "Every recorded change was removed, but these fields had no earlier value to go back to and were left as they are: %@."), unresolved.sorted().joined(separator: ", "))
+            identity.apply(to: &pending)
+            let note = String(
+                format: String(localized: "Device identity written: %@. Restart the iPhone now, then open Settings › Face ID & Passcode: if Reset Face ID is available, reset it and set it up again."),
+                written.isEmpty ? String(localized: "unknown") : written.joined(separator: " / ")
+            )
             save(pending, expectedAIRegion: nil,
                  expectedIdentity: SiriAIIdentityRestore.values(in: pending),
                  source: .restore,
