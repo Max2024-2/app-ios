@@ -155,21 +155,37 @@ final class GestaltViewModel: ObservableObject {
         plist.cacheExtra["h9jDsbgj7xIVeIQ8S3/X3Q"] as? String == AIRegionProfile.hardwareProductType
     }
 
-    // The spoof this app wrote before it stopped touching the identity. Only
-    // that exact signature is repaired automatically.
-    private static func isLegacySiriAISpoof(_ plist: GestaltPlist) -> Bool {
-        guard isIdentitySpoofed(plist) else { return false }
-        let productType = plist.cacheExtra["h9jDsbgj7xIVeIQ8S3/X3Q"] as? String
-        guard productType == "iPhone16,1" || productType == "iPad16,1" else { return false }
-        return valueMatches(plist.cacheExtra["a3n5T9sFtlyQ74NEp9ESxg"], 2)
+    // Face ID stops working as soon as any identity field disagrees with the
+    // hardware, with or without the spoof flag: compare all three with the
+    // kernel value instead of trusting a flag that other writes can reset.
+    private static func isIdentitySpoofed(_ plist: GestaltPlist) -> Bool {
+        let hardware = AIRegionProfile.hardwareProductType
+        guard !hardware.isEmpty else { return false }
+        if let productType = plist.cacheExtra["h9jDsbgj7xIVeIQ8S3/X3Q"] as? String,
+           productType != hardware {
+            return true
+        }
+        if let known = SiriAIHardwareIdentity.table[hardware] {
+            if let board = plist.cacheExtra["oYicEKzVTz4/CxxE05pEgQ"] as? String,
+               board != known.board {
+                return true
+            }
+            if let platform = plist.cacheExtra["5pYKlGnYYBzGvAlIU8RjEQ"] as? String,
+               platform != known.platform {
+                return true
+            }
+        }
+        return false
     }
 
-    private static func isIdentitySpoofed(_ plist: GestaltPlist) -> Bool {
-        guard plist.cacheExtra["A62OafQ85EJAiiqKn4agtg"] as? Int == 1,
-              let productType = plist.cacheExtra["h9jDsbgj7xIVeIQ8S3/X3Q"] as? String else { return false }
-        // The spoof rewrites the MobileGestalt product type but not the one the
-        // kernel reports, so they only differ while the identity is spoofed.
-        return productType != AIRegionProfile.hardwareProductType
+    // One line for the Region section: hardware, then what the file holds.
+    var deviceIdentitySummary: String? {
+        guard selectedDevice == .iPhone, let plist else { return nil }
+        let hardware = AIRegionProfile.hardwareProductType
+        let productType = plist.cacheExtra["h9jDsbgj7xIVeIQ8S3/X3Q"] as? String ?? "—"
+        let board = plist.cacheExtra["oYicEKzVTz4/CxxE05pEgQ"] as? String ?? "—"
+        let platform = plist.cacheExtra["5pYKlGnYYBzGvAlIU8RjEQ"] as? String ?? "—"
+        return "Hardware: \(hardware) · File: \(productType) / \(board) / \(platform)"
     }
 
     var hasStagedTweaks: Bool {
@@ -216,7 +232,7 @@ final class GestaltViewModel: ObservableObject {
             refreshBackups()
             // Face ID has to work without asking: a spoof left by an older
             // build is undone as soon as the file is read.
-            if let loaded = plist, Self.isLegacySiriAISpoof(loaded) {
+            if let loaded = plist, Self.isIdentitySpoofed(loaded) {
                 restoreIdentityKeepingSiriAI()
             }
         } catch {
