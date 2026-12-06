@@ -471,3 +471,22 @@ enum SiriAIIdentityRestore {
         NSDictionary(dictionary: plist.cacheExtra.filter { keys.contains($0.key) })
     }
 }
+
+// Board and platform for the product types whose identity can be rewritten
+// without a pre-spoof backup. Values come from Apple's device metadata
+// (ipsw.me); the product type itself always comes from the kernel.
+enum SiriAIHardwareIdentity {
+    static let table: [String: (board: String, platform: String)] = [
+        "iPhone14,2": ("D63AP", "t8110"),
+        "iPhone14,3": ("D64AP", "t8110"),
+        "iPhone14,4": ("D16AP", "t8110"),
+        "iPhone14,5": ("D17AP", "t8110"),
+        "iPhone14,6": ("D49AP", "t8110"),
+        "iPhone14,7": ("D27AP", "t8110"),
+        "iPhone14,8": ("D28AP", "t8110"),
+        "iPhone15,2": ("D73AP", "t8120"),
+        "iPhone15,3": ("D74AP", "t8120"),
+        "iPhone16,1": ("D83AP", "t8130"),
+        "iPhone16,2": ("D84AP", "t8130")
+    ]
+}
