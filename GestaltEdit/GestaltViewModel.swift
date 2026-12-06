@@ -140,10 +140,45 @@ final class GestaltViewModel: ObservableObject {
             }
             plist = GestaltPlist(dict: dictionary)
             isDirty = false
+            syncStagedStateFromPlist()
             refreshBackups()
         } catch {
             plist = nil
             report(error)
+        }
+    }
+
+    // The switches only ever reflected the staged selection, so every tweak
+    // looked disabled again after applying. Rebuild the selection from the
+    // values that are actually present in MobileGestalt.
+    func syncStagedStateFromPlist() {
+        guard selectedDevice == .iPhone, let plist else { return }
+        var applied: Set<GestaltTweakID> = []
+        for definition in GestaltTweakCatalog.definitions where definition.isAvailable() {
+            let matches = definition.values.allSatisfy { pair in
+                Self.valueMatches(plist.cacheExtra[pair.key], pair.value)
+            }
+            if matches { applied.insert(definition.id) }
+        }
+        if !applied.contains(.supportsDynamicIsland) {
+            applied.remove(.supportsDynamicIsland)
+        }
+        selectedTweaks = applied
+        stagesAIRegion = Self.valueMatches(plist.cacheExtra["a3n5T9sFtlyQ74NEp9ESxg"], 2)
+    }
+
+    private static func valueMatches(_ stored: Any?, _ expected: Any) -> Bool {
+        switch (stored, expected) {
+        case let (lhs as NSNumber, rhs as NSNumber):
+            return lhs == rhs
+        case let (lhs as String, rhs as String):
+            return lhs == rhs
+        case let (lhs as [Int], rhs as [Int]):
+            return lhs == rhs
+        case let (lhs as NSArray, rhs as NSArray):
+            return lhs.isEqual(rhs)
+        default:
+            return false
         }
     }
 
@@ -446,6 +481,7 @@ final class GestaltViewModel: ObservableObject {
             plist = verifiedPlist
             isDirty = false
             completion?()
+            syncStagedStateFromPlist()
             refreshBackups()
             isBusy = false
             isRespringing = true
