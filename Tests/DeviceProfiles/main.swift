@@ -52,11 +52,13 @@ for identifier in ["iPhone15,4", "iPhone99,1", "iPad15,7", "iPad99,1"] {
     precondition(AIRegionProfile(plist: plist) == nil)
     let configuration = AIRegionConfiguration.resolve(for: plist, osMajorVersion: 26)
     precondition(configuration.requiresDeviceSpoofing)
-    precondition(configuration.usesTwoStageSetup == false)
+    // Face ID comes back only after the spoof is removed, so the identity
+    // recovery is offered on iOS 26 as well.
+    precondition(configuration.usesTwoStageSetup)
     precondition(configuration.spoofedProductType == (identifier.hasPrefix("iPad") ? "iPad16,1" : "iPhone16,1"))
 }
 
-print("Passed: 9 new identifiers, suffixes, name fallbacks, identity precedence, existing devices and unsupported-device routing.")
+print("Passed: 9 new identifiers, suffixes, name fallbacks, identity precedence, existing devices and unsupported-device routing (two-stage setup on iOS 26).")
 
 for identifier in ["iPhone15,4", "iPad15,7"] {
     let plist = GestaltPlist(dict: ["CacheExtra": [productKey: identifier]])
