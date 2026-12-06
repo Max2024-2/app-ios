@@ -343,6 +343,16 @@ final class GestaltViewModel: ObservableObject {
                 }
             }
             outcome.apply(to: &pending)
+            // A stock iPhone has neither Siri AI field, so they are removed when
+            // they still hold the values this app writes.
+            var aiReset = GestaltRevertOutcome()
+            if Self.valueMatches(current.cacheExtra["a3n5T9sFtlyQ74NEp9ESxg"], 2) {
+                aiReset.setCacheValue(.absent, forKey: "a3n5T9sFtlyQ74NEp9ESxg")
+            }
+            if Self.valueMatches(current.cacheExtra["A62OafQ85EJAiiqKn4agtg"], 1) {
+                aiReset.setCacheValue(.absent, forKey: "A62OafQ85EJAiiqKn4agtg")
+            }
+            aiReset.apply(to: &pending)
             // The identity is always written from the kernel and the board and
             // platform table, with or without a recorded change: this is the
             // part Face ID depends on, and old builds left no backup of it.
@@ -361,7 +371,7 @@ final class GestaltViewModel: ObservableObject {
             }
             identity.apply(to: &pending)
             let note = String(
-                format: String(localized: "Device identity written: %@. Restart the iPhone now, then open Settings › Face ID & Passcode: if Reset Face ID is available, reset it and set it up again."),
+                format: String(localized: "Device identity written: %@. Siri AI flags removed. Restart the iPhone now, then open Settings › Face ID & Passcode: if Reset Face ID is available, reset it and set it up again."),
                 written.isEmpty ? String(localized: "unknown") : written.joined(separator: " / ")
             )
             save(pending, expectedAIRegion: nil,
@@ -536,21 +546,36 @@ final class GestaltViewModel: ObservableObject {
                 outcome.apply(to: &pending)
             }
             if disablingSiriAI {
-                let outcome = resolveOriginalValues(
-                    cacheKeys: ["a3n5T9sFtlyQ74NEp9ESxg",
-                                "h63QSdBCiT/z0WU6rdQv6Q", "yK+xavymRGZ3xWc1tb8XDg",
+                // Region and model fields are ordinary MobileGestalt values: with
+                // no earlier backup they are left exactly as they are.
+                var region = resolveOriginalValues(
+                    cacheKeys: ["h63QSdBCiT/z0WU6rdQv6Q", "yK+xavymRGZ3xWc1tb8XDg",
                                 "zHeENZu+wbg7PUprwNwBWg", "97JDvERpVwO+GHtthIh7hA"],
                     topLevelKeys: [], current: current, snapshots: snapshots ?? []
                 )
-                if !outcome.unresolved.isEmpty {
-                    throw GestaltEditError.missingOriginalValues(outcome.unresolved.sorted())
+                region.unresolved.removeAll()
+                region.apply(to: &pending)
+                // The two Siri AI fields only exist because this app wrote them,
+                // so with no earlier value they are removed instead of blocking
+                // the switch-off.
+                var siriMode = resolveOriginalValues(
+                    cacheKeys: ["a3n5T9sFtlyQ74NEp9ESxg"],
+                    topLevelKeys: [], current: current, snapshots: snapshots ?? []
+                )
+                if !siriMode.unresolved.isEmpty {
+                    siriMode.unresolved.removeAll()
+                    siriMode.setCacheValue(.absent, forKey: "a3n5T9sFtlyQ74NEp9ESxg")
                 }
-                outcome.apply(to: &pending)
-                let flag = resolveOriginalValues(
+                siriMode.apply(to: &pending)
+                var flag = resolveOriginalValues(
                     cacheKeys: ["A62OafQ85EJAiiqKn4agtg"],
                     topLevelKeys: [], current: current, snapshots: snapshots ?? []
                 )
-                if flag.unresolved.isEmpty { flag.apply(to: &pending) }
+                if !flag.unresolved.isEmpty {
+                    flag.unresolved.removeAll()
+                    flag.setCacheValue(.absent, forKey: "A62OafQ85EJAiiqKn4agtg")
+                }
+                flag.apply(to: &pending)
                 // The identity is separate: its product type comes from the
                 // kernel, so a missing pre-spoof backup must not block this.
                 // It is only reverted while the spoof is still in place.
