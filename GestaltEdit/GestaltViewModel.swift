@@ -104,12 +104,29 @@ final class GestaltViewModel: ObservableObject {
         plist.map { AIRegionConfiguration.resolve(for: $0).requiresDeviceSpoofing } ?? false
     }
 
+    // Switches show what is already present in MobileGestalt, so only the
+    // entries that still differ from the file are real pending changes.
+    var pendingTweaks: Set<GestaltTweakID> {
+        guard selectedDevice == .iPhone, let plist else { return selectedTweaks }
+        return selectedTweaks.filter { id in
+            guard let definition = GestaltTweakCatalog.definition(for: id) else { return true }
+            return !definition.values.allSatisfy { pair in
+                Self.valueMatches(plist.cacheExtra[pair.key], pair.value)
+            }
+        }
+    }
+
+    private var siriAIModeApplied: Bool {
+        guard let plist else { return false }
+        return Self.valueMatches(plist.cacheExtra["a3n5T9sFtlyQ74NEp9ESxg"], 2)
+    }
+
     var hasStagedTweaks: Bool {
         if selectedDevice == .appleWatch { return stagedChangeCount > 0 }
-        return !selectedTweaks.isEmpty
+        return !pendingTweaks.isEmpty
             || dynamicIslandSubtype != nil
             || (changesModelName && !modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            || stagesAIRegion
+            || (stagesAIRegion && !siriAIModeApplied)
             || regionPresetID != nil
     }
 
@@ -118,10 +135,10 @@ final class GestaltViewModel: ObservableObject {
             return selectedWatchTweaks.count + (watchRegionCode.isEmpty ? 0 : 1)
                 + (watchSalesRegion.isEmpty ? 0 : 1) + (watchResolution >= 0 ? 1 : 0)
         }
-        return selectedTweaks.count
+        return pendingTweaks.count
             + (dynamicIslandSubtype == nil || selectedTweaks.contains(.supportsDynamicIsland) ? 0 : 1)
             + (changesModelName ? 1 : 0)
-            + (stagesAIRegion ? 1 : 0)
+            + (stagesAIRegion && !siriAIModeApplied ? 1 : 0)
             + (regionPresetID == nil ? 0 : 1)
     }
 
@@ -220,11 +237,11 @@ final class GestaltViewModel: ObservableObject {
             if !watchSalesRegion.isEmpty { actions.append(String(localized: "Sales Region") + ": " + watchSalesRegion) }
             if WatchTweakCatalog.resolutions.indices.contains(watchResolution) { actions.append(String(localized: "Resolution")) }
         } else {
-            actions = GestaltTweakCatalog.definitions.filter { selectedTweaks.contains($0.id) }.map(\.title)
+            actions = GestaltTweakCatalog.definitions.filter { pendingTweaks.contains($0.id) }.map(\.title)
             if dynamicIslandSubtype != nil { actions.append(String(localized: "Dynamic Island")) }
             if changesModelName { actions.append(String(localized: "Model Name")) }
             if let regionPresetID { actions.append(String(localized: "Region") + ": " + regionPresetID) }
-            if stagesAIRegion { actions.append(String(localized: "Enable Siri AI")) }
+            if stagesAIRegion && !siriAIModeApplied { actions.append(String(localized: "Enable Siri AI")) }
         }
         return actions
     }
@@ -256,11 +273,9 @@ final class GestaltViewModel: ObservableObject {
                 expectedConfiguration = configuration
             }
             save(pending, expectedAIRegion: expectedConfiguration, actions: selectedBackupActions) { [weak self] in
-                self?.selectedTweaks.removeAll()
                 self?.dynamicIslandSubtype = nil
                 self?.changesModelName = false
                 self?.modelName = ""
-                self?.stagesAIRegion = false
                 self?.regionPresetID = nil
             }
         } catch {
