@@ -12,16 +12,38 @@ import WebKit
 
 struct NeoSpringView: View {
     @State private var startsRespring = false
+    @State private var showsFallback = false
+    @State private var isDismissed = false
+
+    // The WebKit pressure trick does not restart SpringBoard on every build.
+    // Hand control back to the user instead of staying on a black screen.
+    private let fallbackDelay: Duration = .seconds(10)
 
     var body: some View {
-        ZStack {
-            Color.black
-            ProgressView()
-                .tint(.white)
+        Group {
+            if isDismissed {
+                Color.clear
+                    .allowsHitTesting(false)
+            } else {
+                ZStack(alignment: .bottom) {
+                    if !showsFallback {
+                        Color.black
+                        ProgressView()
+                            .tint(.white)
 
-            if startsRespring {
-                NeoSpringWebView()
-                    .brightness(-1)
+                        if startsRespring {
+                            NeoSpringWebView()
+                                .brightness(-1)
+                        }
+                    } else {
+                        Color.clear
+                            .allowsHitTesting(false)
+                    }
+
+                    if showsFallback {
+                        fallbackNotice
+                    }
+                }
             }
         }
         .ignoresSafeArea()
@@ -29,6 +51,27 @@ struct NeoSpringView: View {
             try? await Task.sleep(for: .milliseconds(250))
             startsRespring = true
         }
+        .task {
+            try? await Task.sleep(for: fallbackDelay)
+            showsFallback = true
+        }
+    }
+
+    private var fallbackNotice: some View {
+        VStack(spacing: 10) {
+            Text("Interfaccia non riavviata")
+                .font(.headline)
+            Text("Le modifiche sono state salvate. Se non sono ancora attive, riavvia l'iPhone manualmente.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button("Continua") { isDismissed = true }
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(20)
+        .frame(maxWidth: 340)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(24)
     }
 }
 
