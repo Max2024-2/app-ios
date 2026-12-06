@@ -43,6 +43,18 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 
+      - name: Remove embedded Apple Watch app
+        run: |
+          # Side-loading tools rename the iPhone bundle identifier, which then no
+          # longer matches the Watch app's WKCompanionAppBundleIdentifier and the
+          # device rejects the install. The iPhone app does not require the
+          # embedded Watch app to launch.
+          APP="$RUNNER_TEMP/GestaltEdit.xcarchive/Products/Applications/GestaltEdit.app"
+          rm -rf "$APP/Watch"
+          find "$APP" -maxdepth 3 -name "*.watchkitapp" -prune -exec rm -rf {} +
+          rm -rf "$APP/_CodeSignature"
+          ls -1 "$APP"
+
       - name: Package unsigned IPA
         run: |
           mkdir -p "$RUNNER_TEMP/Payload"
@@ -51,6 +63,7 @@ jobs:
             "$RUNNER_TEMP/Payload/"
           cd "$RUNNER_TEMP"
           zip -qry "GestaltEdit-${GITHUB_REF_NAME}-unsigned.ipa" Payload
+          unzip -l "GestaltEdit-${GITHUB_REF_NAME}-unsigned.ipa" | grep -c "app/Watch/" && exit 1 || true
 
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v3
